@@ -120,6 +120,39 @@ ACE-VLA/
 └── README.md                    # This file
 ```
 
+## Architecture
+
+<p align="center">
+  <img src="vla.png" alt="ACE-VLA Architecture" width="100%">
+</p>
+
+*ACE integrates into existing VLA models by adding a gradient-weighted token selection module between the vision encoder and language model.*
+
+## Demo Videos
+
+### LIBERO-Object Task Suite
+
+<table>
+<tr>
+<td align="center"><b>Task 0</b></td>
+<td align="center"><b>Task 1</b></td>
+<td align="center"><b>Task 2</b></td>
+</tr>
+<tr>
+<td><video src="libero_object_0.mp4" width="100%"></video></td>
+<td><video src="libero_object_1.mp4" width="100%"></video></td>
+<td><video src="libero_object_2.mp4" width="100%"></video></td>
+</tr>
+</table>
+
+### LIBERO-Long Task
+
+<p align="center">
+  <video src="libero_long_0.mp4" width="80%"></video>
+</p>
+
+> **Note**: Videos show the robot performing tasks with ACE-enabled VLA models. ACE reduces inference latency while maintaining task success rates.
+
 ## How ACE Works
 
 ### 1. Gradient-weighted Attention Scoring

@@ -142,6 +142,7 @@ class OpenVLAServer:
             frame_idx_after = int(getattr(getattr(self.vla, "_token_selection_state", None), "frame_idx", 0))
 
             if bool(getattr(self.cfg, "action_latency_log", True)):
+                peak_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if torch.cuda.is_available() else 0.0
                 logging.info(
                     "ACTION_LATENCY "
                     f"ms={elapsed_ms:.2f} "
@@ -150,7 +151,8 @@ class OpenVLAServer:
                     f"frame_idx_before={frame_idx_before} "
                     f"frame_mode_after={mode_after} "
                     f"frame_idx_after={frame_idx_after} "
-                    f"ace_eval_interval={max(int(getattr(self.cfg, 'ace_eval_interval', 1)), 1)}"
+                    f"ace_eval_interval={max(int(getattr(self.cfg, 'ace_eval_interval', 1)), 1)} "
+                    f"peak_mem_mb={peak_mb:.1f}"
                 )
 
             if double_encode:
@@ -214,25 +216,37 @@ class DeployConfig:
     vla_cache_patch_size: int = 14
 
     ace_enabled: bool = False
-    ace_variant: str = "abs_heads"
-    ace_action_mode: str = "second_half"
+    ace_score_method: str = "ace"
+    ace_backprop_mode: str = "last_layer"           # "last_layer" | "all_layers"
+    ace_variant: str = "abs_heads"                  # "original" | "abs_heads" | "dimension_independent" | "no_relu" | "grad_only_relu"
+    ace_action_mode: str = "second_half"            # "all" | "second_half" | "custom"
     ace_action_start: int = 0
     ace_action_end: int = -1
+    ace_region_mass: float = 0.7
+    ace_region_ema: float = 0.0
+    ace_keep_prev: bool = False
     region_patch_size: int = 1
     ace_prune_enabled: bool = True
     ace_prune_upper_vision_model: bool = True
     ace_eval_interval: int = 3
     ace_min_kept_tokens: int = 64
     ace_max_kept_tokens: int = 64
-    ace_dynamic_prune_mode: str = "accel"
+    ace_dynamic_prune_mode: str = "accel"           # "none" | "l1_threshold" | "ema" | "accel"
+    ace_prune_ratio: int = 64
+    ace_l1_dynamic_prune_threshold: float = 8.0
     ace_l1_ema_alpha: float = 0.7
+    ace_ema_direction: str = "normal"               # "normal" | "reverse"
     ace_discard_prev_kept_ratio: float = 0.5
+    ace_discard_mode: str = "middle"                # "top" | "bottom" | "middle"
     ace_reset_discard_pool_on_gripper_close: bool = True
     ace_gripper_close_threshold: float = 0.0
-    overlay_mode: str = "heatmap"
+    overlay_mode: str = "heatmap"                   # "heatmap" | "heatmap_plain" | "label"
     overlay_show_scores: bool = False
     overlay_show_ids: bool = False
     ace_debug_heatmap: bool = False
+
+    compile_model: bool = False                      # Use torch.compile on the language model
+    compile_mode: str = "max-autotune"              # torch.compile mode ("default", "reduce-overhead", "max-autotune")
 
     action_latency_log: bool = True                 # Log server-side action generation latency
     action_latency_cuda_sync: bool = True           # Synchronize CUDA before/after timing for accurate latency

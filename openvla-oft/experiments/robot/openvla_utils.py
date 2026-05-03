@@ -267,6 +267,59 @@ def _apply_runtime_ace_config(vla: torch.nn.Module, cfg: Any) -> None:
         setattr(vla.config, "parallel_fused_vision_backbone", bool(getattr(cfg, "parallel_fused_vision_backbone")))
 
 
+class _NoGradLayer(torch.nn.Module):
+    """Wraps a layer so its forward runs under torch.no_grad()."""
+
+    def __init__(self, layer: torch.nn.Module):
+        super().__init__()
+        self.layer = layer
+
+    def forward(self, *args, **kwargs):
+        with torch.no_grad():
+            return self.layer(*args, **kwargs)
+
+
+class _GradLayer(torch.nn.Module):
+    """Wraps a layer so its forward runs under torch.enable_grad()."""
+
+    def __init__(self, layer: torch.nn.Module):
+        super().__init__()
+        self.layer = layer
+
+    def forward(self, *args, **kwargs):
+        with torch.enable_grad():
+            return self.layer(*args, **kwargs)
+
+
+def _build_ace_wrapped_layers(vla: torch.nn.Module, cfg: Any) -> None:
+    """Pre-build permanent wrapped layers for ACE scoring (ace_backprop_mode=last_layer).
+
+    Creates _NoGradLayer wrappers for all but the last LLM transformer layer
+    and a _GradLayer wrapper for the last layer.  Stores the result as
+    ``vla.language_model.model._ace_wrapped_layers`` so the model's
+    ``_regression_or_discrete_prediction`` can swap them in without dynamic
+    class creation — keeping the module structure stable for torch.compile.
+    """
+    ace_backprop_mode = getattr(cfg, "ace_backprop_mode", "last_layer")
+    if ace_backprop_mode != "last_layer":
+        return
+    try:
+        lm_layers = vla.language_model.model.layers
+    except AttributeError:
+        return
+    if lm_layers is None or len(lm_layers) <= 1:
+        return
+
+    wrapped = torch.nn.ModuleList(
+        [_NoGradLayer(l) for l in lm_layers[:-1]]
+        + [_GradLayer(lm_layers[-1])]
+    )
+    vla.language_model.model._ace_wrapped_layers = wrapped
+    logger.info(
+        f"Built permanent ACE wrapped layers: {len(lm_layers)-1} no_grad + 1 grad"
+    )
+
+
 def _ensure_vla_cache_backend_support(vla: torch.nn.Module) -> None:
     """Fail fast unless the installed transformers backend includes VLA-Cache selective update support."""
     if getattr(vla, "_vla_cache_backend_checked", False):
@@ -431,6 +484,20 @@ def get_vla(cfg: Any) -> torch.nn.Module:
     # Move model to device if not using quantization
     if not cfg.load_in_8bit and not cfg.load_in_4bit:
         vla = vla.to(DEVICE)
+
+    # Pre-build permanent wrapped layers for ACE scoring (ace_backprop_mode=last_layer).
+    # This avoids dynamic layer wrapping on every forward pass, which would cause
+    # torch.compile to recompile each time.
+    _build_ace_wrapped_layers(vla, cfg)
+
+    # Compile language model forward for reduced kernel launch overhead
+    if getattr(cfg, "compile_model", False):
+        compile_mode = getattr(cfg, "compile_mode", "max-autotune")
+        torch.set_float32_matmul_precision("high")
+        vla.language_model.forward = torch.compile(
+            vla.language_model.forward, mode=compile_mode
+        )
+        logger.info(f"Compiled language model forward with torch.compile(mode={compile_mode!r})")
 
     # Load dataset stats for action normalization
     _load_dataset_stats(vla, cfg.pretrained_checkpoint)

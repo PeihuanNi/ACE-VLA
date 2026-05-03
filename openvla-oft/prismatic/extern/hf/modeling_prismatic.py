@@ -1079,7 +1079,8 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
             raise ValueError("Expected normalized_actions_tensor to have shape [batch, chunk, action_dim].")
 
         batch_size, chunk_size, _ = normalized_actions_tensor.shape
-        ace_action_mode = getattr(self.config, "ace_action_mode", "second_half")
+        ace_variant = getattr(self.config, "ace_variant", "original")
+        ace_action_mode = getattr(self.config, "ace_action_mode", "all")
         attentions = [
             attn
             for attn in language_model_output.attentions
@@ -1118,23 +1119,148 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
         query_end = action_token_start + target_action_end * ACTION_DIM
         visual_indices = torch.arange(1, 1 + num_visual_tokens, device=objective_actions.device)
 
-        # Always use last_layer + abs_heads scoring
-        last_attn = next((attn for attn in reversed(attentions) if attn.requires_grad), None)
-        if last_attn is None:
-            return None
-        objective = (objective_actions ** 2).sum()
-        grad_last = torch.autograd.grad(
-            objective,
-            last_attn,
-            retain_graph=False,
-            allow_unused=True,
-        )[0]
-        if grad_last is None:
-            return None
-        grad_attn = grad_last.float() * last_attn.detach().float()
-        attn_bar = grad_attn.abs().mean(dim=1)
-        score_vis = attn_bar[:, query_start:query_end, :][:, :, visual_indices].mean(dim=1)
-        score_vis = score_vis.abs()
+        if self.config.ace_backprop_mode == "all_layers":
+            if ace_variant == "no_relu":
+                raise ValueError(
+                    "ace_variant='no_relu' is only supported with ace_backprop_mode='last_layer'. "
+                    "The all_layers relevance propagation path assumes non-negative transfer scores."
+                )
+            differentiable_attentions = [attn for attn in attentions if attn.requires_grad]
+            if not differentiable_attentions:
+                return None
+            seq_len = differentiable_attentions[0].shape[-1]
+            diag = torch.arange(seq_len, device=objective_actions.device)
+            relevance = torch.eye(seq_len, device=objective_actions.device, dtype=torch.float32)
+            relevance = relevance.unsqueeze(0).repeat(batch_size, 1, 1)
+
+            if ace_variant == "dimension_independent":
+                action_dim = min(objective_actions.shape[-1], ACTION_DIM)
+                if action_dim <= 0:
+                    return None
+                dim_attn_bars = None
+                for dim_idx in range(action_dim):
+                    objective_dim = objective_actions[:, :, dim_idx].sum()
+                    dim_grads = torch.autograd.grad(
+                        objective_dim,
+                        differentiable_attentions,
+                        retain_graph=(dim_idx < action_dim - 1),
+                        allow_unused=True,
+                    )
+                    current_dim = []
+                    for attn, grad in zip(differentiable_attentions, dim_grads, strict=True):
+                        if grad is None:
+                            current_dim.append(None)
+                            continue
+                        current_dim.append((attn.detach().float() * grad.float().abs()).mean(dim=1))
+                    if dim_attn_bars is None:
+                        dim_attn_bars = current_dim
+                    else:
+                        for idx, current in enumerate(current_dim):
+                            if current is None:
+                                continue
+                            if dim_attn_bars[idx] is None:
+                                dim_attn_bars[idx] = current
+                            else:
+                                dim_attn_bars[idx] = dim_attn_bars[idx] + current
+                assert dim_attn_bars is not None
+                for idx, value in enumerate(dim_attn_bars):
+                    if value is not None:
+                        dim_attn_bars[idx] = value / action_dim
+                attn_bars = [value for value in dim_attn_bars if value is not None]
+                if not attn_bars:
+                    return None
+            else:
+                objective = (objective_actions ** 2).sum()
+                grads = torch.autograd.grad(
+                    objective,
+                    differentiable_attentions,
+                    retain_graph=False,
+                    allow_unused=True,
+                )
+                attn_grad_pairs = [
+                    (attn, grad)
+                    for attn, grad in zip(differentiable_attentions, grads, strict=True)
+                    if grad is not None
+                ]
+                if not attn_grad_pairs:
+                    return None
+                attn_bars = []
+                for attn, grad in attn_grad_pairs:
+                    attn_f = attn.detach().float()
+                    grad_f = grad.float()
+                    if ace_variant == "abs_heads":
+                        attn_bars.append((grad_f * attn_f).abs().mean(dim=1))
+                    elif ace_variant == "grad_only_relu":
+                        attn_bars.append(torch.relu(grad_f.mean(dim=1)))
+                    elif ace_variant == "no_relu":
+                        attn_bars.append((grad_f * attn_f).mean(dim=1))
+                    else:
+                        attn_bars.append(torch.relu((grad_f * attn_f).mean(dim=1)))
+
+            for attn_bar in attn_bars:
+                attn_hat = attn_bar.clone()
+                attn_hat[:, diag, diag] += 1.0
+                attn_hat = attn_hat / attn_hat.sum(dim=-1, keepdim=True).clamp(min=1e-12)
+                relevance = torch.bmm(relevance, attn_hat)
+
+            score_vis = relevance[:, query_start:query_end, :][:, :, visual_indices].mean(dim=1)
+            if ace_variant in {"original", "grad_only_relu"}:
+                score_vis = torch.relu(score_vis)
+            elif ace_variant == "no_relu":
+                score_vis = score_vis
+            else:
+                score_vis = score_vis.abs()
+        else:
+            last_attn = next((attn for attn in reversed(attentions) if attn.requires_grad), None)
+            if last_attn is None:
+                return None
+            if ace_variant == "dimension_independent":
+                action_dim = min(objective_actions.shape[-1], ACTION_DIM)
+                if action_dim <= 0:
+                    return None
+                attn_bar = None
+                last_attn_f = last_attn.detach().float()
+                for dim_idx in range(action_dim):
+                    objective_dim = objective_actions[:, :, dim_idx].sum()
+                    grad_dim = torch.autograd.grad(
+                        objective_dim,
+                        last_attn,
+                        retain_graph=(dim_idx < action_dim - 1),
+                        allow_unused=True,
+                    )[0]
+                    if grad_dim is None:
+                        continue
+                    contribution = (last_attn_f * grad_dim.float().abs()).mean(dim=1)
+                    attn_bar = contribution if attn_bar is None else attn_bar + contribution
+                if attn_bar is None:
+                    return None
+                attn_bar = attn_bar / action_dim
+            else:
+                objective = (objective_actions ** 2).sum()
+                grad_last = torch.autograd.grad(
+                    objective,
+                    last_attn,
+                    retain_graph=False,
+                    allow_unused=True,
+                )[0]
+                if grad_last is None:
+                    return None
+                grad_attn = grad_last.float() * last_attn.detach().float()
+                if ace_variant == "abs_heads":
+                    attn_bar = grad_attn.abs().mean(dim=1)
+                elif ace_variant == "grad_only_relu":
+                    attn_bar = torch.relu(grad_last.float().mean(dim=1))
+                elif ace_variant == "no_relu":
+                    attn_bar = grad_attn.mean(dim=1)
+                else:
+                    attn_bar = torch.relu(grad_attn.mean(dim=1))
+            score_vis = attn_bar[:, query_start:query_end, :][:, :, visual_indices].mean(dim=1)
+            if ace_variant in {"original", "grad_only_relu"}:
+                score_vis = torch.relu(score_vis)
+            elif ace_variant == "no_relu":
+                score_vis = score_vis
+            else:
+                score_vis = score_vis.abs()
 
         num_images = max(1, self.vision_backbone.get_num_images_in_input())
         patches_per_image = num_visual_tokens // num_images
@@ -1205,34 +1331,60 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
         return combined_embeddings, combined_pad_mask
 
     def _compute_effective_keep_token_bounds(self) -> tuple[int, int]:
-        """Acceleration-based dynamic pruning (accel mode)."""
         cfg = self.config
         state = self._token_selection_state
 
-        ema_xyz = state.ema_accel_xyz
-        raw_xyz = state.last_accel_xyz
-        ema_rot = state.ema_accel_rot
-        raw_rot = state.last_accel_rot
-        if (
-            ema_xyz is not None
-            and raw_xyz is not None
-            and ema_xyz > 1e-8
-            and ema_rot is not None
-            and raw_rot is not None
-            and ema_rot > 1e-8
-        ):
-            xyz_dev = compute_relative_deviation(raw_xyz, ema_xyz)
-            rot_dev = compute_relative_deviation(raw_rot, ema_rot)
-            assert xyz_dev is not None and rot_dev is not None
-            xyz_ratio = sigmoid_ratio(xyz_dev)
-            rot_ratio = sigmoid_ratio(rot_dev)
-            half_span = (cfg.ace_max_kept_tokens - cfg.ace_min_kept_tokens) / 2.0
-            xyz_delta = xyz_ratio * half_span
-            rot_delta = rot_ratio * half_span
-            eff = int(round(cfg.ace_max_kept_tokens - xyz_delta - rot_delta))
-            eff = max(min(eff, cfg.ace_max_kept_tokens), cfg.ace_min_kept_tokens)
-            return eff, eff
-        return cfg.ace_max_kept_tokens, cfg.ace_max_kept_tokens
+        if cfg.ace_dynamic_prune_mode == "l1_threshold":
+            prev_l1 = state.last_actions_l1
+            if prev_l1 is not None and prev_l1 > cfg.ace_l1_dynamic_prune_threshold:
+                return cfg.ace_min_kept_tokens, cfg.ace_min_kept_tokens
+            return cfg.ace_max_kept_tokens, cfg.ace_max_kept_tokens
+
+        if cfg.ace_dynamic_prune_mode == "ema":
+            ema_l1 = state.ema_l1
+            raw_l1 = state.last_actions_l1
+            if ema_l1 is not None and raw_l1 is not None and ema_l1 > 1e-8:
+                dev = compute_relative_deviation(raw_l1, ema_l1)
+                assert dev is not None
+                eff = ratio_to_keep_tokens(
+                    sigmoid_ratio(dev),
+                    cfg.ace_min_kept_tokens,
+                    cfg.ace_max_kept_tokens,
+                    cfg.ace_ema_direction,
+                )
+                return eff, eff
+            return cfg.ace_max_kept_tokens, cfg.ace_max_kept_tokens
+
+        if cfg.ace_dynamic_prune_mode == "accel":
+            ema_xyz = state.ema_accel_xyz
+            raw_xyz = state.last_accel_xyz
+            ema_rot = state.ema_accel_rot
+            raw_rot = state.last_accel_rot
+            if (
+                ema_xyz is not None
+                and raw_xyz is not None
+                and ema_xyz > 1e-8
+                and ema_rot is not None
+                and raw_rot is not None
+                and ema_rot > 1e-8
+            ):
+                xyz_dev = compute_relative_deviation(raw_xyz, ema_xyz)
+                rot_dev = compute_relative_deviation(raw_rot, ema_rot)
+                assert xyz_dev is not None and rot_dev is not None
+                xyz_ratio = sigmoid_ratio(xyz_dev)
+                rot_ratio = sigmoid_ratio(rot_dev)
+                half_span = (cfg.ace_max_kept_tokens - cfg.ace_min_kept_tokens) / 2.0
+                xyz_delta = xyz_ratio * half_span
+                rot_delta = rot_ratio * half_span
+                if cfg.ace_ema_direction == "reverse":
+                    eff = int(round(cfg.ace_min_kept_tokens + xyz_delta + rot_delta))
+                else:
+                    eff = int(round(cfg.ace_max_kept_tokens - xyz_delta - rot_delta))
+                eff = max(min(eff, cfg.ace_max_kept_tokens), cfg.ace_min_kept_tokens)
+                return eff, eff
+            return cfg.ace_max_kept_tokens, cfg.ace_max_kept_tokens
+
+        return cfg.ace_prune_ratio, cfg.ace_prune_ratio
 
     def _finalize_token_selection_state(
         self,
@@ -1350,6 +1502,11 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
 
         for idx, (score_token, meta) in enumerate(zip(score_tokens, metas, strict=True)):
             score_region = compute_region_scores(score_token, meta.patches_per_side, cfg.region_patch_size)
+            if eval_frame and cfg.ace_region_ema > 0 and state.last_score_region is not None and len(state.last_score_region) > idx:
+                score_region = (
+                    cfg.ace_region_ema * state.last_score_region[idx]
+                    + (1.0 - cfg.ace_region_ema) * score_region
+                )
 
             if (
                 eval_frame
@@ -1374,7 +1531,7 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
                     prev_kept_regions,
                     cfg.ace_discard_prev_kept_ratio,
                     max_discard=max_discard,
-                    mode="middle",
+                    mode=cfg.ace_discard_mode,
                 )
                 state.global_active_region_masks[idx] &= ~discard_mask
 
@@ -1392,6 +1549,8 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
             else:
                 if eval_frame:
                     important_region = valid_mask.clone()
+                    if cfg.ace_keep_prev and state.last_important_region is not None and len(state.last_important_region) > idx:
+                        important_region = important_region | (state.last_important_region[idx] & valid_mask)
                 else:
                     if state.last_important_region is not None and len(state.last_important_region) > idx:
                         important_region = state.last_important_region[idx] & valid_mask
@@ -1702,6 +1861,10 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
         # its graph for the backward pass in _compute_ace_scores.  This is
         # significantly cheaper than the hook approach which still builds
         # the full graph and only frees saved tensors afterward.
+        #
+        # When _ace_wrapped_layers is pre-built (e.g. for torch.compile),
+        # we swap it in instead of creating wrappers dynamically, so the
+        # compiled graph stays stable and avoids recompilation.
         ace_backprop_mode = getattr(self.config, "ace_backprop_mode", "last_layer")
         _restore_layers = None
         if ace_backprop_mode == "last_layer" and output_attentions:
@@ -1710,22 +1873,41 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
             except AttributeError:
                 _lm_layers = None
             if _lm_layers is not None and len(_lm_layers) > 1:
+                # Check for pre-built wrapped layers (set by openvla_utils.get_vla).
+                # When available, swap them in permanently — they stay across all
+                # calls so torch.compile never sees a module-structure change.
+                _pre_wrapped = getattr(self.language_model.model, "_ace_wrapped_layers", None)
+                if _pre_wrapped is not None:
+                    if _lm_layers is not _pre_wrapped:
+                        self.language_model.model.layers = _pre_wrapped
+                    # No restore: wrapped layers are the permanent home for
+                    # all layers under torch.compile.
+                else:
+                    class _NoGradLayer(torch.nn.Module):
+                        """Wraps a layer so its forward runs under torch.no_grad()."""
+                        def __init__(self, layer: torch.nn.Module):
+                            super().__init__()
+                            self.layer = layer
+                        def forward(self, *args, **kwargs):
+                            with torch.no_grad():
+                                return self.layer(*args, **kwargs)
 
-                class _NoGradLayer(torch.nn.Module):
-                    """Wraps a layer so its forward runs under torch.no_grad()."""
-                    def __init__(self, layer: torch.nn.Module):
-                        super().__init__()
-                        self.layer = layer
-                    def forward(self, *args, **kwargs):
-                        with torch.no_grad():
-                            return self.layer(*args, **kwargs)
+                    class _GradLayer(torch.nn.Module):
+                        """Wraps a layer so its forward runs under torch.enable_grad()."""
+                        def __init__(self, layer: torch.nn.Module):
+                            super().__init__()
+                            self.layer = layer
+                        def forward(self, *args, **kwargs):
+                            with torch.enable_grad():
+                                return self.layer(*args, **kwargs)
 
-                _orig_layers = list(_lm_layers)
-                _wrapped = torch.nn.ModuleList(
-                    [_NoGradLayer(l) for l in _orig_layers[:-1]] + [_orig_layers[-1]]
-                )
-                self.language_model.model.layers = _wrapped
-                _restore_layers = _orig_layers
+                    _orig_layers = list(_lm_layers)
+                    _wrapped = torch.nn.ModuleList(
+                        [_NoGradLayer(l) for l in _orig_layers[:-1]]
+                        + [_GradLayer(_orig_layers[-1])]
+                    )
+                    self.language_model.model.layers = _wrapped
+                    _restore_layers = _orig_layers
 
         # Forward pass through language model
         with self._cuda_profile_section(
@@ -1760,16 +1942,26 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
         ]  # (B, act_chunk_len, D)
 
         # Handle different prediction methods
+        # When ACE is enabled the outer context is torch.no_grad(); we need
+        # torch.enable_grad() for the action head so that _compute_ace_scores
+        # can backpropagate through it.
+        _action_head_ctx = (
+            torch.enable_grad()
+            if getattr(self.config, "ace_enabled", False)
+            and getattr(self.config, "ace_score_method", "ace") == "ace"
+            else nullcontext()
+        )
         if action_head is not None:
             # L1 regression prediction
             with self._cuda_profile_section(
                 "predict_action.action_head",
                 "stage_action_head",
             ):
-                normalized_actions_tensor = action_head.predict_action(actions_hidden_states)
-                normalized_actions_tensor = normalized_actions_tensor.reshape(
-                    actions_hidden_states.shape[0], NUM_ACTIONS_CHUNK, ACTION_DIM
-                )
+                with _action_head_ctx:
+                    normalized_actions_tensor = action_head.predict_action(actions_hidden_states)
+                    normalized_actions_tensor = normalized_actions_tensor.reshape(
+                        actions_hidden_states.shape[0], NUM_ACTIONS_CHUNK, ACTION_DIM
+                    )
                 normalized_actions = normalized_actions_tensor[0].float().cpu().detach().numpy()
         else:
             # Discrete token-based prediction
@@ -1881,7 +2073,10 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
 
         # Use diffusion if provided, otherwise use regression or discrete prediction
         use_diffusion = noisy_action_projector is not None and hasattr(action_head, "noise_scheduler")
-        use_ace = bool(getattr(self.config, "ace_enabled", False))
+        use_ace = (
+            bool(getattr(self.config, "ace_enabled", False))
+            and getattr(self.config, "ace_score_method", "ace") == "ace"
+        )
 
         # Token-selection frame cadence and conditional fast path for true pruned vision forward.
         token_state = self._token_selection_state

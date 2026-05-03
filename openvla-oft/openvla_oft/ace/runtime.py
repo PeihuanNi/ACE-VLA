@@ -72,12 +72,16 @@ class ACEPolicyConfig:
     vla_cache_attention_layer: int = 15
     vla_cache_patch_size: int = 14
 
-    # ACE token selection (fixed: abs_heads + accel dynamic pruning)
     ace_enabled: bool = True
+    ace_score_method: str = "ace"
+    ace_backprop_mode: str = "last_layer"
     ace_variant: str = "abs_heads"
     ace_action_mode: str = "second_half"
     ace_action_start: int = 0
     ace_action_end: int = -1
+    ace_region_mass: float = 0.7
+    ace_region_ema: float = 0.0
+    ace_keep_prev: bool = False
     region_patch_size: int = 1
     ace_prune_enabled: bool = True
     ace_prune_upper_vision_model: bool = True
@@ -85,14 +89,21 @@ class ACEPolicyConfig:
     ace_min_kept_tokens: int = 64
     ace_max_kept_tokens: int = 64
     ace_dynamic_prune_mode: str = "accel"
+    ace_prune_ratio: int = 64
+    ace_l1_dynamic_prune_threshold: float = 8.0
     ace_l1_ema_alpha: float = 0.7
+    ace_ema_direction: str = "normal"
     ace_discard_prev_kept_ratio: float = 0.5
+    ace_discard_mode: str = "middle"
     ace_reset_discard_pool_on_gripper_close: bool = True
     ace_gripper_close_threshold: float = 0.0
     overlay_mode: str = "heatmap"
     overlay_show_scores: bool = False
     overlay_show_ids: bool = False
     ace_debug_heatmap: bool = False
+
+    compile_model: bool = False
+    compile_mode: str = "max-autotune"
 
     seed: int = 7
 
@@ -250,12 +261,14 @@ class ACEPolicyRunner:
         elapsed_sec = time.perf_counter() - t0
 
         status_after = self.get_frame_selection_status()
+        peak_mem_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if torch.cuda.is_available() else 0.0
         return {
             "actions": actions,
             "timing": {
                 "action_generation_seconds": float(elapsed_sec),
                 "action_generation_ms": float(elapsed_sec * 1000.0),
                 "cuda_synchronized": use_cuda_sync,
+                "peak_memory_mb": peak_mem_mb,
             },
             "frame": {
                 "mode_before_call": status_before["next_frame_mode"],

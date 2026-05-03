@@ -133,8 +133,14 @@ def get_action(
         cfg.model_family == "openvla"
         and ace_is_enabled(cfg)
     )
-    context = torch.enable_grad() if use_interpretability else torch.no_grad()
-    with context:
+    # When ACE is enabled the model manages its own grad contexts internally
+    # (torch.no_grad for ViT and early LLM layers, torch.enable_grad only
+    # for the last LLM layer and action head).  Running the *entire* forward
+    # pass under torch.enable_grad forces autograd to track every single
+    # operator, adding massive CPU-side overhead even for ops that never need
+    # gradients.  Always use torch.no_grad here; the model enables grad only
+    # where it is actually needed.
+    with torch.no_grad():
         if cfg.model_family == "openvla":
             action = get_vla_action(
                 cfg=cfg,

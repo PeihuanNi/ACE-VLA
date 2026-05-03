@@ -17,6 +17,7 @@ from typing import Optional, Union
 
 import draccus
 import numpy as np
+import torch
 import tqdm
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LIBERO_ROOT = REPO_ROOT / "LIBERO"
@@ -125,26 +126,39 @@ class GenerateConfig:
     cuda_profile_nvtx: bool = False                 # Emit NVTX ranges for nsys timeline segmentation
     cuda_profile_stage_timing: bool = False         # Collect per-stage CUDA elapsed time with torch.cuda.Event
 
-    ace_enabled: bool = False                        # Enable ACE token selection
-    ace_variant: str = "abs_heads"
-    ace_action_mode: str = "second_half"
-    ace_action_start: int = 0
-    ace_action_end: int = -1
-    region_patch_size: int = 1
-    ace_prune_enabled: bool = True
-    ace_prune_upper_vision_model: bool = True
-    ace_eval_interval: int = 3
-    ace_min_kept_tokens: int = 64
-    ace_max_kept_tokens: int = 64
-    ace_dynamic_prune_mode: str = "accel"
-    ace_l1_ema_alpha: float = 0.7
-    ace_discard_prev_kept_ratio: float = 0.5
+    ace_enabled: bool = False                        # Enable ACE scoring on the VLM
+    ace_score_method: str = "ace"
+    ace_backprop_mode: str = "last_layer"            # "last_layer" | "all_layers"
+    ace_variant: str = "abs_heads"                   # "original" | "abs_heads" | "dimension_independent" | "no_relu" | "grad_only_relu"
+    ace_action_mode: str = "second_half"             # "all" | "second_half" | "custom"
+    ace_action_start: int = 0                        # Start action index for "custom" mode
+    ace_action_end: int = -1                         # End action index (exclusive) for "custom" mode; -1 = chunk end
+    ace_region_mass: float = 0.7                     # Mass threshold used for region highlighting
+    ace_region_ema: float = 0.0                      # EMA smoothing for region scores
+    ace_keep_prev: bool = False                      # Keep previously selected important regions
+    region_patch_size: int = 1                       # Patch aggregation size for visualization
+    ace_prune_enabled: bool = False                  # Actually prune visual tokens on non-eval frames
+    ace_prune_upper_vision_model: bool = False       # Also prune visual tokens before projector (upstream visual branch)
+    ace_eval_interval: int = 3                       # Score every N frames; pruning runs on in-between frames
+    ace_min_kept_tokens: int = 64                    # Lower bound for dynamic pruning
+    ace_max_kept_tokens: int = 64                   # Upper bound for dynamic pruning
+    ace_dynamic_prune_mode: str = "accel"            # "none" | "l1_threshold" | "ema" | "accel"
+    ace_prune_ratio: int = 64                        # Fixed kept-token count when ace_dynamic_prune_mode="none"
+    ace_l1_dynamic_prune_threshold: float = 8.0      # Threshold used by l1_threshold mode
+    ace_l1_ema_alpha: float = 0.7                    # EMA coefficient for l1/acceleration tracking
+    ace_ema_direction: str = "normal"                # "normal" | "reverse"
+    ace_discard_prev_kept_ratio: float = 0.5         # Fraction of previous kept regions to evict from global pool
+    ace_discard_mode: str = "middle"                 # "top" | "bottom" | "middle"
     ace_reset_discard_pool_on_gripper_close: bool = True
     ace_gripper_close_threshold: float = 0.0
-    overlay_mode: str = "heatmap"
-    overlay_show_scores: bool = False
-    overlay_show_ids: bool = False
-    ace_debug_heatmap: bool = False
+    overlay_mode: str = "heatmap"                    # "heatmap" | "heatmap_plain" | "label"
+    overlay_show_scores: bool = False                # Draw region scores on the overlay
+    overlay_show_ids: bool = False                   # Draw region ids on the overlay
+    ace_debug_heatmap: bool = False                  # Show pure heatmap without pruning marks
+
+    compile_model: bool = False                       # Use torch.compile on the language model
+    compile_mode: str = "max-autotune"               # torch.compile mode ("default", "reduce-overhead", "max-autotune")
+
     rollout_dir: Optional[str] = "./rollouts/grad-vla-cuda-object"               # Optional output directory for rollout videos # official is 150
 
     #################################################################################################################
@@ -483,6 +497,10 @@ def run_episode(
                     log_fn=runtime_log_fn,
                 )
                 action_queue.extend(actions)
+
+                if torch.cuda.is_available():
+                    peak_mb = torch.cuda.max_memory_allocated() / (1024 ** 2)
+                    log_message(f"[MEMORY] step={t} peak_mem_mb={peak_mb:.1f}", log_file)
 
             replay_images.append(maybe_overlay_frame(img, model, cfg))
 

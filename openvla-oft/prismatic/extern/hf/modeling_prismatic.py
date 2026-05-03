@@ -8,7 +8,7 @@ but exactly replicate the logic in `prismatic.models.vlms.prismatic.py`.
 
 import logging
 import math
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple, Union
@@ -1694,23 +1694,60 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
                 projected_patch_attention_mask=projected_patch_attention_mask,
             )
 
+        # When ace_backprop_mode=last_layer, only the last transformer layer's
+        # attention needs gradients for ACE scoring.  We temporarily replace
+        # the first N-1 LLM layers with wrappers that run under
+        # torch.no_grad(), so autograd never builds a computation graph for
+        # them.  Only the last layer runs under torch.enable_grad(), keeping
+        # its graph for the backward pass in _compute_ace_scores.  This is
+        # significantly cheaper than the hook approach which still builds
+        # the full graph and only frees saved tensors afterward.
+        ace_backprop_mode = getattr(self.config, "ace_backprop_mode", "last_layer")
+        _restore_layers = None
+        if ace_backprop_mode == "last_layer" and output_attentions:
+            try:
+                _lm_layers = self.language_model.model.layers
+            except AttributeError:
+                _lm_layers = None
+            if _lm_layers is not None and len(_lm_layers) > 1:
+
+                class _NoGradLayer(torch.nn.Module):
+                    """Wraps a layer so its forward runs under torch.no_grad()."""
+                    def __init__(self, layer: torch.nn.Module):
+                        super().__init__()
+                        self.layer = layer
+                    def forward(self, *args, **kwargs):
+                        with torch.no_grad():
+                            return self.layer(*args, **kwargs)
+
+                _orig_layers = list(_lm_layers)
+                _wrapped = torch.nn.ModuleList(
+                    [_NoGradLayer(l) for l in _orig_layers[:-1]] + [_orig_layers[-1]]
+                )
+                self.language_model.model.layers = _wrapped
+                _restore_layers = _orig_layers
+
         # Forward pass through language model
         with self._cuda_profile_section(
             "predict_action.llm_forward",
             "stage_llm_forward",
         ):
-            language_model_output = self.language_model(
-                input_ids=None,
-                attention_mask=multimodal_attention_mask,
-                position_ids=None,
-                past_key_values=past_key_values,
-                inputs_embeds=multimodal_embeddings,
-                labels=None,
-                use_cache=True if past_key_values is not None else None,
-                output_attentions=output_attentions,
-                output_hidden_states=True,
-                return_dict=True,
-            )
+            try:
+                language_model_output = self.language_model(
+                    input_ids=None,
+                    attention_mask=multimodal_attention_mask,
+                    position_ids=None,
+                    past_key_values=past_key_values,
+                    inputs_embeds=multimodal_embeddings,
+                    labels=None,
+                    use_cache=True if past_key_values is not None else None,
+                    output_attentions=output_attentions,
+                    output_hidden_states=True,
+                    return_dict=True,
+                )
+            finally:
+                if _restore_layers is not None:
+                    self.language_model.model.layers = torch.nn.ModuleList(_restore_layers)
 
         # Extract hidden states for action tokens
         last_hidden_states = language_model_output.hidden_states[-1]  # (B, seq_len, D)
@@ -1765,8 +1802,16 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
                 "predict_action.cache_pack",
                 "stage_cache_pack",
             ):
+                pkv = language_model_output.past_key_values
+                # In ACE mode the KV cache is never reused across frames, so
+                # detach it to avoid keeping the computation graph alive.
+                # VLA-Cache mode reuses the cache, so keep it as-is.
+                use_ace_cache = bool(getattr(self.config, "ace_enabled", False))
+                if use_ace_cache and pkv is not None and hasattr(pkv, "key_cache"):
+                    pkv.key_cache = [k.detach() if torch.is_tensor(k) else k for k in pkv.key_cache]
+                    pkv.value_cache = [v.detach() if torch.is_tensor(v) else v for v in pkv.value_cache]
                 last_caches = {
-                    "past_key_values": language_model_output.past_key_values,
+                    "past_key_values": pkv,
                     "attentions": tuple(att.detach() if torch.is_tensor(att) else att for att in language_model_output.attentions)
                     if language_model_output.attentions is not None
                     else None,
@@ -1883,22 +1928,34 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
         token_norms: list[torch.Tensor] = []
 
         if not need_pruned_vision_backbone_forward:
-            with self._cuda_profile_section(
-                "predict_action.vision_backbone",
-                "stage_vision_backbone",
-            ):
-                visual_patch_features = self._process_vision_features(
-                    pixel_values,
-                    language_embeddings,
-                    use_film,
-                    project_to_llm=False,
-                )
+            # When ace_backprop_mode=last_layer, ACE scoring only needs
+            # gradients from the last LLM layer's attention.  The ViT
+            # (vision backbone + projector) does not need to be
+            # differentiable, so run it under torch.no_grad() to avoid
+            # saving intermediate activations for autograd.
+            _vit_ctx = (
+                torch.no_grad()
+                if getattr(self.config, "ace_backprop_mode", "last_layer") == "last_layer"
+                and use_ace
+                else nullcontext()
+            )
+            with _vit_ctx:
+                with self._cuda_profile_section(
+                    "predict_action.vision_backbone",
+                    "stage_vision_backbone",
+                ):
+                    visual_patch_features = self._process_vision_features(
+                        pixel_values,
+                        language_embeddings,
+                        use_film,
+                        project_to_llm=False,
+                    )
 
-            with self._cuda_profile_section(
-                "predict_action.vision_projector",
-                "stage_vision_projector",
-            ):
-                visual_patch_embeddings = self.projector(visual_patch_features)
+                with self._cuda_profile_section(
+                    "predict_action.vision_projector",
+                    "stage_vision_projector",
+                ):
+                    visual_patch_embeddings = self.projector(visual_patch_features)
 
             image_embs, metas = self._split_visual_patch_embeddings(visual_patch_embeddings)
             raw_image_embs, raw_metas = self._split_visual_patch_embeddings(visual_patch_features)
@@ -2009,6 +2066,11 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
                         num_patch_tokens_total=num_patch_tokens_current,
                         num_visual_tokens=NUM_VISUAL_PATCHES,
                     )
+                # Free the computation graph held by language_model_output and
+                # normalized_actions_tensor. After _compute_ace_scores the graph
+                # is no longer needed; keeping it alive wastes GPU memory.
+                language_model_output = None
+                normalized_actions_tensor = normalized_actions_tensor.detach()
             elif use_ace:
                 score_tokens = token_state.last_score_token
 

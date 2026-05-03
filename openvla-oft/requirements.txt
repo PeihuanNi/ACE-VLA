@@ -1,0 +1,12 @@
+torch>=2.0.0
+torchvision>=0.15.0
+torchaudio>=2.0.0
+transformers>=4.35.0
+pillow>=9.0
+numpy>=1.20
+draccus>=0.7.0
+huggingface-hub>=0.17.0
+accelerate>=0.20.0
+safetensors>=0.4.0
+peft>=0.4.0
+bitsandbytes>=0.41.0

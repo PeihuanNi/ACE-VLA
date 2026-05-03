@@ -134,22 +134,18 @@ ACE-VLA/
 
 <table>
 <tr>
-<td align="center"><b>Task 0</b></td>
 <td align="center"><b>Task 1</b></td>
 <td align="center"><b>Task 2</b></td>
+<td align="center"><b>Task 3</b></td>
+<td align="center"><b>Task 4</b></td>
 </tr>
 <tr>
 <td><video src="libero_object_0.mp4" width="100%"></video></td>
 <td><video src="libero_object_1.mp4" width="100%"></video></td>
 <td><video src="libero_object_2.mp4" width="100%"></video></td>
+<td><video src="libero_long_0.mp4" width="100%"></video></td>
 </tr>
 </table>
-
-### LIBERO-Long Task
-
-<p align="center">
-  <video src="libero_long_0.mp4" width="80%"></video>
-</p>
 
 > **Note**: Videos show the robot performing tasks with ACE-enabled VLA models. ACE reduces inference latency while maintaining task success rates.
 

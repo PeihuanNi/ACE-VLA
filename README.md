@@ -2,6 +2,47 @@
 
 > **ACE** is a training-free token selection method that accelerates Vision-Language-Action (VLA) models by adaptively pruning less important visual tokens during inference, based on gradient-weighted attention scores.
 
+## Architecture
+
+<p align="center">
+  <img src="assets/overall.png" alt="ACE-VLA Architecture" width="100%">
+</p>
+
+*ACE integrates into existing VLA models by adding a gradient-weighted token selection module between the vision encoder and language model.*
+
+## Demo Videos
+
+### LIBERO-Object Task Suite
+
+<table>
+<tr>
+<td align="center"><b>Task 1</b></td>
+<td align="center"><b>Task 2</b></td>
+<td align="center"><b>Task 3</b></td>
+<td align="center"><b>Task 4</b></td>
+</tr>
+<tr>
+<td><img src="assets/libero_object_0.gif" width="100%"></td>
+<td><img src="assets/libero_object_1.gif" width="100%"></td>
+<td><img src="assets/libero_object_2.gif" width="100%"></td>
+<td><img src="assets/libero_long_0.gif" width="100%"></td>
+</tr>
+</table>
+
+### Real-World Task
+<table>
+<tr>
+<td align="left"><b>Clear green set.</b></td>
+<td align="left"><b>Put banana in blue bowl.</b></td>
+</tr>
+<tr>
+<td><img src="assets/clear-green-set-4x.gif" width="100%"></td>
+<td><img src="assets/put-banana-4x.gif" width="100%"></td>
+</tr>
+</table>
+
+> **Note**: Videos show the robot performing tasks with ACE-enabled VLA models. ACE reduces inference latency while maintaining task success rates.
+
 ## Overview
 
 Large Vision-Language-Action (VLA) models achieve strong robotic manipulation performance but suffer from high inference latency due to processing hundreds of visual tokens. ACE addresses this by:
@@ -121,47 +162,6 @@ ACE-VLA/
 └── README.md                    # This file
 ```
 
-## Architecture
-
-<p align="center">
-  <img src="assets/overall.png" alt="ACE-VLA Architecture" width="100%">
-</p>
-
-*ACE integrates into existing VLA models by adding a gradient-weighted token selection module between the vision encoder and language model.*
-
-## Demo Videos
-
-### LIBERO-Object Task Suite
-
-<table>
-<tr>
-<td align="center"><b>Task 1</b></td>
-<td align="center"><b>Task 2</b></td>
-<td align="center"><b>Task 3</b></td>
-<td align="center"><b>Task 4</b></td>
-</tr>
-<tr>
-<td><img src="assets/libero_object_0.gif" width="100%"></td>
-<td><img src="assets/libero_object_1.gif" width="100%"></td>
-<td><img src="assets/libero_object_2.gif" width="100%"></td>
-<td><img src="assets/libero_long_0.gif" width="100%"></td>
-</tr>
-</table>
-
-### Real-World Task
-<table>
-<tr>
-<td align="left"><b>Clear green set.</b></td>
-<td align="left"><b>Put banana in blue bowl.</b></td>
-</tr>
-<tr>
-<td><img src="assets/clear-green-set-4x.gif" width="100%"></td>
-<td><img src="assets/put-banana-4x.gif" width="100%"></td>
-</tr>
-</table>
-
-> **Note**: Videos show the robot performing tasks with ACE-enabled VLA models. ACE reduces inference latency while maintaining task success rates.
-
 ## How ACE Works
 
 ### 1. Gradient-weighted Attention Scoring
@@ -180,7 +180,7 @@ score = |gradient(action, attention) × attention|
 
 ACE dynamically adjusts the number of kept tokens:
 
-- **Evaluation frames** (every N steps): Compute full scores and update token masks
+- **Evaluation frames** (every N steps): Compute all active scores and update token masks
 - **Pruning frames** (in-between): Reuse previous scores to select tokens
 - **Acceleration-based**: Adjusts token count based on action chunk dynamics
 
@@ -208,7 +208,3 @@ ACE achieves significant speedup with minimal performance degradation:
 - Built on [OpenVLA-OFT](https://github.com/moojink/openvla-oft) by Moo Jin Kim et al.
 - Evaluated on [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) benchmark
 - PI0/PI0.5 architectures from [Physical Intelligence](https://github.com/Physical-Intelligence/openpi)
-
-## License
-
-This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.

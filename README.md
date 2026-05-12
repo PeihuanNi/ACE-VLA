@@ -123,7 +123,7 @@ ACE-VLA/
 ## Architecture
 
 <p align="center">
-  <img src="vla.png" alt="ACE-VLA Architecture" width="100%">
+  <img src="overall.png" alt="ACE-VLA Architecture" width="100%">
 </p>
 
 *ACE integrates into existing VLA models by adding a gradient-weighted token selection module between the vision encoder and language model.*
@@ -144,6 +144,18 @@ ACE-VLA/
 <td><video src="libero_object_1.mp4" width="100%"></video></td>
 <td><video src="libero_object_2.mp4" width="100%"></video></td>
 <td><video src="libero_long_0.mp4" width="100%"></video></td>
+</tr>
+</table>
+
+### Real-World Task
+<table>
+<tr>
+<td align="left"><b>Clear green set.</b></td>
+<td align="left"><b>Put banana in blue bowl.</b></td>
+</tr>
+<tr>
+<td><video src="clear-green-set-4x.mp4" width="100%"></video></td>
+<td><video src="put-banana-4x.mp4" width="75%"></video></td>
 </tr>
 </table>
 

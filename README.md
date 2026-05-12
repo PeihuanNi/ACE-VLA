@@ -117,13 +117,14 @@ ACE-VLA/
 │   ├── experiments/robot/       # Evaluation code
 │   └── eval_libero.sh           # Evaluation script
 │
+├── assets/                      # Images and demo GIFs
 └── README.md                    # This file
 ```
 
 ## Architecture
 
 <p align="center">
-  <img src="overall.png" alt="ACE-VLA Architecture" width="100%">
+  <img src="assets/overall.png" alt="ACE-VLA Architecture" width="100%">
 </p>
 
 *ACE integrates into existing VLA models by adding a gradient-weighted token selection module between the vision encoder and language model.*
@@ -140,10 +141,10 @@ ACE-VLA/
 <td align="center"><b>Task 4</b></td>
 </tr>
 <tr>
-<td><video src="libero_object_0.mp4" width="100%"></video></td>
-<td><video src="libero_object_1.mp4" width="100%"></video></td>
-<td><video src="libero_object_2.mp4" width="100%"></video></td>
-<td><video src="libero_long_0.mp4" width="100%"></video></td>
+<td><img src="assets/libero_object_0.gif" width="100%"></td>
+<td><img src="assets/libero_object_1.gif" width="100%"></td>
+<td><img src="assets/libero_object_2.gif" width="100%"></td>
+<td><img src="assets/libero_long_0.gif" width="100%"></td>
 </tr>
 </table>
 
@@ -154,8 +155,8 @@ ACE-VLA/
 <td align="left"><b>Put banana in blue bowl.</b></td>
 </tr>
 <tr>
-<td><video src="clear-green-set-4x.mp4" width="100%"></video></td>
-<td><video src="put-banana-4x.mp4" width="75%"></video></td>
+<td><img src="assets/clear-green-set-4x.gif" width="100%"></td>
+<td><img src="assets/put-banana-4x.gif" width="100%"></td>
 </tr>
 </table>
 

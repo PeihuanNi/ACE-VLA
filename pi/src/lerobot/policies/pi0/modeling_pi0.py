@@ -1780,7 +1780,7 @@ class PI0Pytorch(nn.Module):  # see openpi `PI0Pytorch`
                     
                     _discard_mask = discard_top_scoring_regions(
                         _prev_scores, _prev_kept_regions, cfg.discard_prev_kept_ratio, _max_discard,
-                        mode="middle"
+                        mode=cfg.discard_mode
                     )
                     _discarded_regions = int(_discard_mask.sum().item())
                     # Permanently remove from global active pool
@@ -1874,7 +1874,7 @@ class PI0Pytorch(nn.Module):  # see openpi `PI0Pytorch`
             keep_token_masks.append(keep_token)
 
             _score_source = (
-                "eval:ace"
+                f"eval:{cfg.grad_score_method}"
                 if eval_frame
                 else ("cached_prev_scores" if token_state.last_score_token is not None else "fallback:token_norm")
             )
@@ -1889,9 +1889,9 @@ class PI0Pytorch(nn.Module):  # see openpi `PI0Pytorch`
                     "kept_patch_tokens": keep_token.sum(dim=1),
                     "total_patch_tokens": int(keep_token.shape[1]),
                     "score_source": _score_source,
-                    "dynamic_mode": "accel",
+                    "dynamic_mode": cfg.dynamic_prune_mode,
                     "target_keep_tokens": [int(_eff_min), int(_eff_max)],
-                    "evict_mode": "middle",
+                    "evict_mode": cfg.discard_mode,
                     "evict_ratio": float(cfg.discard_prev_kept_ratio),
                     "evicted_regions": _discarded_regions,
                 }

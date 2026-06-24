@@ -53,29 +53,35 @@ class PI0Config(PreTrainedConfig):
     # Token selection / pruning (optional, inference-time)
     token_selection_enabled: bool = False
 
-    # ACE scoring (fixed: ace + abs_heads + action_sample_L1)
-    ace_denoise_step: int = -1
-    ace_use_residual: bool = False
+    # ACE scoring (open-source build keeps only the main method).
+    grad_score_method: str = "ace"
+    score_attn_source: str = "action_vision"
+    ace_denoise_step: int = 5
+    ace_use_residual: bool = True
     ace_action_start: int = 5
     ace_action_end: int = 9
+    ace_variant: str = "abs_heads"
+    ace_objective: str = "action_sample_L1"
     ace_plot_actions_l1: bool = False
     ace_parallel_vit_streams: bool = True
 
     # Pruning budget (fixed: accel dynamic pruning)
-    min_kept_tokens: int = 0
-    max_kept_tokens: int = 1_000_000
-    l1_ema_alpha: float = 0.9  # EMA smoothing factor for acceleration tracking
+    dynamic_prune_mode: str = "accel"
+    min_kept_tokens: int = 64
+    max_kept_tokens: int = 64
+    l1_ema_alpha: float = 0.7  # EMA smoothing factor for acceleration tracking
 
     # Global Active Token Pool
-    discard_prev_kept_ratio: float = 0.0
-    reset_discard_pool_on_gripper_close: bool = False
+    discard_prev_kept_ratio: float = 0.5
+    discard_mode: str = "middle"
+    reset_discard_pool_on_gripper_close: bool = True
     gripper_close_threshold: float = 0.0
 
     region_patch_size: int = 1
     token_prune_enabled: bool = False
 
     # Eval Interval
-    region_eval_interval: int = 1
+    region_eval_interval: int = 3
 
     # Overlay / Visualization
     overlay_enabled: bool = True
@@ -156,13 +162,11 @@ class PI0Config(PreTrainedConfig):
         # Migrate old grad_score_method
         if migrated.get("grad_score_method") == "transformer_interpretability":
             migrated["grad_score_method"] = "ace"
-        # Remove fields that are no longer needed
+        # Drop non-main-method legacy knobs while preserving the main ACE fields.
         for key in [
-            "grad_score_method", "score_attn_source", "ace_variant", "ace_objective",
-            "dynamic_prune_mode", "prune_ratio",
-            "attn_num_layers", "attn_num_denoise_steps", "attn_score_beta",
+            "prune_ratio", "attn_num_layers", "attn_num_denoise_steps", "attn_score_beta",
             "grad_action_agg", "grad_region_ema", "grad_keep_prev",
-            "l1_dynamic_prune_threshold", "l1_ema_alpha", "ema_direction",
+            "l1_dynamic_prune_threshold", "ema_direction",
         ]:
             migrated.pop(key, None)
         return migrated
@@ -189,6 +193,25 @@ class PI0Config(PreTrainedConfig):
             raise ValueError(f"Invalid attn_implementation: {self.attn_implementation}")
 
         if self.token_selection_enabled:
+            aliases = {
+                "transformer_interpretability": "ace",
+                "transformer-interpretability": "ace",
+                "abs": "abs_heads",
+            }
+            self.grad_score_method = aliases.get(self.grad_score_method, self.grad_score_method)
+            self.ace_variant = aliases.get(self.ace_variant, self.ace_variant)
+            if self.grad_score_method != "ace":
+                raise ValueError("This ACE-VLA release only supports grad_score_method='ace'")
+            if self.score_attn_source != "action_vision":
+                raise ValueError("This ACE-VLA release only supports score_attn_source='action_vision'")
+            if self.ace_variant != "abs_heads":
+                raise ValueError("This ACE-VLA release only supports ace_variant='abs_heads'")
+            if self.ace_objective != "action_sample_L1":
+                raise ValueError("This ACE-VLA release only supports ace_objective='action_sample_L1'")
+            if self.dynamic_prune_mode != "accel":
+                raise ValueError("This ACE-VLA release only supports dynamic_prune_mode='accel'")
+            if self.discard_mode != "middle":
+                raise ValueError("This ACE-VLA release only supports discard_mode='middle'")
             valid_overlay_modes = {"heatmap", "heatmap_topk", "label"}
             if self.overlay_mode not in valid_overlay_modes:
                 raise ValueError(f"Invalid overlay_mode: {self.overlay_mode}")

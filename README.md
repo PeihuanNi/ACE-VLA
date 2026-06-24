@@ -34,10 +34,14 @@
 <tr>
 <td align="left"><b>Clear green set.</b></td>
 <td align="left"><b>Put banana in blue bowl.</b></td>
+<td align="left"><b>Place blue bowl on blue plate.</b></td>
+<td align="left"><b>Place blue cup on blue plate.</b></td>
 </tr>
 <tr>
-<td><img src="assets/clear-green-set-4x.gif" width="100%"></td>
-<td><img src="assets/put-banana-4x.gif" width="100%"></td>
+<td><img src="assets/clear-green-set.gif" width="100%"></td>
+<td><img src="assets/put_banana_in_blue_bowl.gif" width="100%"></td>
+<td><img src="assets/place_blue_bowl_on_blue_plate.gif" width="100%"></td>
+<td><img src="assets/place_blue_cup_on_blue_plate.gif" width="100%"></td>
 </tr>
 </table>
 
